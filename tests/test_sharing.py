@@ -802,6 +802,58 @@ class SharingTests(SharingFixture):
         e.apply(e.plan(self.repo, action="remove", kind="agents", asset="reviewer.json"))
         self.assertFalse(os.path.lexists(sub))
 
+    def test_alias_names_the_generated_subagent(self):
+        agents = self.lib / "ip/agents"
+        agents.mkdir(exist_ok=True)
+        (agents / "reviewer.json").write_text(
+            json.dumps({"name": "reviewer", "prompt": "Review.", "tools": ["read"]})
+        )
+        other = self.base / "project/other"
+        other.mkdir(parents=True)
+        c.add_source(other, "team", self.lib)
+        for place, alias in ((self.repo, "checker.json"), (other, None)):
+            c.set_tools(place, ["kiro", "claude"])
+            c.select(place, "inbound", "team", "agents", "reviewer.json", alias)
+            e.apply(e.plan(place))
+        aliased = self.repo / ".claude/agents/checker.md"
+        self.assertTrue((self.repo / ".kiro/agents/checker.json").is_symlink())
+        self.assertFalse(os.path.lexists(self.repo / ".claude/agents/reviewer.md"))
+        self.assertIn("\nname: checker\n", aliased.read_text())
+        # The place without an alias keeps its own generated file and name.
+        plain = other / ".claude/agents/reviewer.md"
+        self.assertIn("\nname: reviewer\n", plain.read_text())
+        self.assertNotEqual(c.read_link(aliased), c.read_link(plain))
+        self.assertEqual(e.plan(self.repo)["changes"], [])
+        self.assertEqual(e.plan(other)["changes"], [])
+        found = e.why(aliased)
+        self.assertEqual((found["source"], found["library_name"]), ("team", "reviewer.json"))
+        e.apply(e.plan(self.repo, action="remove", kind="agents", asset="checker.json"))
+        self.assertFalse(os.path.lexists(aliased))
+        self.assertTrue(plain.is_file())
+
+    def test_alias_replaces_a_subagent_generated_under_the_library_name(self):
+        agents = self.lib / "ip/agents"
+        agents.mkdir(exist_ok=True)
+        (agents / "reviewer.json").write_text(
+            json.dumps({"name": "reviewer", "prompt": "Review.", "tools": ["read"]})
+        )
+        c.set_tools(self.repo, ["kiro", "claude"])
+        c.select(self.repo, "inbound", "team", "agents", "reviewer.json")
+        e.apply(e.plan(self.repo))
+        # Simulate state written before generated files followed the alias.
+        c.select(self.repo, "inbound", "team", "agents", "reviewer.json", "checker.json")
+        path = self.repo / ".captain/sharing-state.json"
+        data = json.loads(path.read_text())
+        for rel, row in data["inbound"].items():
+            if rel.startswith(".claude/"):
+                row["alias"] = "checker.json"
+        path.write_text(json.dumps(data))
+        planned = e.plan(self.repo)
+        self.assertTrue(planned["can_apply"], planned["errors"])
+        e.apply(planned)
+        self.assertTrue((self.repo / ".claude/agents/checker.md").is_file())
+        self.assertFalse(os.path.lexists(self.repo / ".claude/agents/reviewer.md"))
+
     def test_generated_files_are_archived_with_their_last_link(self):
         steering = self.lib / "ip/steering"
         steering.mkdir(exist_ok=True)

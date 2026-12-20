@@ -36,6 +36,9 @@ To get one asset quickly, name it. `get` resolves `NAME`, `SOURCE/NAME` or
 `SOURCE/KIND/NAME` across connected libraries, installs globally (for your user) by default
 (`--here` installs into `--target` or the current folder), shows the preview and
 applies after you confirm or with `--apply`. A preview with conflicts changes nothing.
+`--alias NEW` installs it under another name (Kiro powers keep their own); the
+library original keeps its name, and files generated for another tool's format
+(a Claude subagent from a Kiro agent, for example) take the alias too.
 
 ```bash
 captain-share get review-code              # user-wide; asks before applying
