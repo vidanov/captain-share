@@ -276,6 +276,9 @@ def parser():
     get.add_argument(
         "--here", action="store_true", help="Install into --target (or this folder) instead"
     )
+    get.add_argument(
+        "--alias", help="Install under another name (the library original keeps its name)"
+    )
     get.add_argument("--apply", action="store_true", help="Apply without asking")
     get.add_argument(
         "--allow-code",
@@ -559,6 +562,8 @@ def get(args, project):
     source, kind, name = resolve(args.ref, [home, target] if args.here else [home])
     label = f"{source}/{kind}/{name}"
     report = {"ref": label, "target": str(target), "applied": False, "result": None}
+    if args.alias:
+        report["alias"] = args.alias
 
     def say(text):
         if not args.json:
@@ -566,10 +571,12 @@ def get(args, project):
 
     previous = None
     if kind == "powers":
+        if args.alias:
+            raise c.ShareError("Kiro powers install under their own name; drop --alias")
         planned = i.power_plan(target, "install", source, name, args.allow_code)
     else:
         previous = own_selection(target, label)
-        c.select(target, "inbound", source, kind, name)
+        c.select(target, "inbound", source, kind, name, alias=args.alias)
         planned = e.plan(target, "inbound")
     report["plan"] = planned
     if not args.json:
@@ -595,11 +602,13 @@ def get(args, project):
             return report
     if not apply:
         where = " --here" if args.here else ""
+        where += f" --alias {args.alias}" if args.alias else ""
         say(f"Selection saved. To apply: captain-share get {args.ref}{where} --apply")
         return report
     report["result"] = i.power_apply(planned) if kind == "powers" else e.apply(planned)
     report["applied"] = True
-    say(f"Got {label} for {'this project' if args.here else 'your user'}.")
+    named = f" as {args.alias}" if args.alias else ""
+    say(f"Got {label}{named} for {'this project' if args.here else 'your user'}.")
     return report
 
 

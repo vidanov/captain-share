@@ -5,6 +5,9 @@ and About in the window show the entries newer than your version.
 
 ## Unreleased
 
+- `captain-share get NAME --alias NEW` installs an asset under another name. Files
+  generated for another agent take the alias too: an aliased Kiro agent now reaches
+  Claude Code as a subagent with the alias as its name, instead of the library name.
 - Windows: Captain Share runs on Windows. With Developer Mode on, installs are links
   as elsewhere; without it, they are managed copies that each sync refreshes and
   that are never overwritten once you edit them. Show in Explorer works.

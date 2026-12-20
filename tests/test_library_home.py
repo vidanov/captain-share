@@ -586,6 +586,23 @@ class CliTests(LibraryFixture):
         code, out, _ = self.run_cli("--target", str(self.repo), "get", "team/skills/hello")
         self.assertIn("already installed", out)
 
+    def test_get_alias_installs_under_another_name(self):
+        c.add_source(self.home, "team", self.lib)
+        code, out, _ = self.run_cli("--target", str(self.repo), "get", "hello", "--alias", "greet")
+        self.assertEqual(code, 0, out)
+        self.assertIn("captain-share get hello --alias greet --apply", out)
+        self.assertEqual(c.effective(self.home)["inbound"]["team/skills/hello"]["alias"], "greet")
+        code, out, _ = self.run_cli(
+            "--target", str(self.repo), "--json", "get", "hello", "--alias", "greet", "--apply"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["alias"], "greet")
+        self.assertTrue((self.home / ".kiro/skills/greet").is_symlink())
+        self.assertFalse(os.path.lexists(self.home / ".kiro/skills/hello"))
+        self.assertEqual(
+            self.run_cli("--target", str(self.repo), "get", "hello", "--alias", "../x")[0], 1
+        )
+
     def test_get_here_asks_and_declining_changes_nothing(self):
         before = (self.repo / ".captain/sharing.json").read_text()
         code, out, _ = self.run_cli("--target", str(self.repo), "get", "hello", "--here", tty=True)

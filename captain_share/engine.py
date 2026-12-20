@@ -511,6 +511,9 @@ def state(target):
         alias = row.get("alias", row.get("name", ""))
         allowed = [f"{dest}/{alias}" for dest in c.folders(row["kind"])]
         allowed += formats.destinations(row["kind"], alias)
+        # Before generated files followed the alias, they kept the library name;
+        # such a recorded file stays valid so the next sync can replace it.
+        allowed += formats.destinations(row["kind"], row["name"])
         if rel not in allowed:
             raise c.ShareError(f"Invalid managed destination: {rel}")
         if not isinstance(row.get("source_path"), str):
@@ -697,13 +700,20 @@ def plan(
             except (c.ShareError, OSError, UnicodeDecodeError):
                 return None
 
-        result = formats.convert(kind, tool, src.read_text(encoding="utf-8"), name, beside)
+        folder, _, leaf = rel.rpartition("/")
+        # An alias names the generated file too (a subagent's `name:`, a command's
+        # file); without one, `rel` ends in the library name and nothing changes.
+        alias = leaf if formats.stem(leaf) != formats.stem(name) else None
+        text = src.read_text(encoding="utf-8")
+        result = formats.convert(kind, tool, text, alias or name, beside)
         notes.extend(f"{key} for {tool}: {note}" for note in result.notes if note not in notes)
         if result.content is None:
             return None, None
-        folder, _, leaf = rel.rpartition("/")
         rel = f"{result.folder or folder}/{result.leaf or leaf}"
-        out = rendered_path(tool, sid, kind, name)
+        # Each alias gets its own generated file, so places that install the same
+        # asset under different names never rewrite each other's file.
+        stored = f"{name}@{formats.stem(alias)}" if alias else name
+        out = rendered_path(tool, sid, kind, stored)
         link = out
         if result.directory:
             link = out.parent / (out.name + ".skill")
@@ -2007,6 +2017,7 @@ def why_asset(path, place, kind, tool, rel):
             if len(parts) == 4:
                 _, sid, from_kind, name = parts
                 name = name[: -len(".skill")] if name.endswith(".skill") else name
+                name = name.split("@", 1)[0]  # an alias's own generated file (name@alias)
                 result.update(source=sid, library_name=name, generated=True, from_kind=from_kind)
                 saved = cfg["origins"]["inbound"].get(f"{sid}/{from_kind}/{name}")
                 if saved:

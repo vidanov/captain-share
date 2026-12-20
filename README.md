@@ -111,6 +111,7 @@ Everything the window does is also a command. The ones you will use most:
 
 ```bash
 captain-share get review-code                    # get one asset for your user (--here: this project)
+captain-share get review-code --alias review     # the same, under another name
 captain-share add mattpocock/skills --skill tdd  # like npx skills add: from any Git repository
 captain-share share skills review-code --source team --note "Add review-code" --push --apply
 captain-share install ~/Downloads/skill.zip --apply   # try it in your own library first
