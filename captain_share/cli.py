@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import config as c
 from . import engine as e
+from . import folders as fl
 from . import imports as im
 from . import integrations as i
 from . import repositories as r
@@ -234,6 +235,25 @@ def parser():
     disc.add_argument("name")
     disc.add_argument("--apply", action="store_true")
     ss.add_parser("list")
+    lib = sub.add_parser(
+        "library", help="Folder libraries: shared folders for people without Git (ADR 019)"
+    )
+    ls_ = lib.add_subparsers(dest="library_action", required=True)
+    make = ls_.add_parser("create", help="Make a shared folder a library (preview first)")
+    make.add_argument("path")
+    make.add_argument("--name", required=True, help="The library's name, e.g. team")
+    make.add_argument("--layout", choices=["flat", "ip"], default="flat")
+    make.add_argument(
+        "--maintainer", action="append", help="Who may share any asset (default: you)"
+    )
+    make.add_argument("--apply", action="store_true")
+    who = ls_.add_parser("identity", help="Show or set the name recorded with your shares")
+    who.add_argument("--name")
+    who.add_argument("--email", default="")
+    hist = ls_.add_parser("history", help="Versions of one asset in a folder library")
+    hist.add_argument("source")
+    hist.add_argument("kind", choices=c.KINDS)
+    hist.add_argument("name")
     sub.add_parser("config", help="Show merged configuration and contributing layers")
     tools = sub.add_parser(
         "tools", help="Show or set the agent tools that receive links (kiro, claude, copilot)"
@@ -648,7 +668,10 @@ def share(args, target):
         return planned
     result = r.share_apply(planned, args.note, args.push, adopt=args.adopt)
     if not args.json:
-        print(f"Committed {result['commit'][:12]} in {args.source}.")
+        if result.get("landed_on") == "folder":
+            print(f"Shared {args.name} as version {result['version']} in {args.source}.")
+        else:
+            print(f"Committed {result['commit'][:12]} in {args.source}.")
         if args.push or result.get("waiting_for_review"):
             pushed_lines(result)
         if args.adopt:
@@ -658,6 +681,50 @@ def share(args, target):
                 else f"Kept your copy: {result['adopt_error']}"
             )
         print(f"Teammates can run: {result['get_command']}")
+    return result
+
+
+def library_command(args, target):
+    """Folder library actions (ADR 019)."""
+    if args.library_action == "identity":
+        if args.name:
+            result = fl.set_identity(args.name, args.email)
+        else:
+            result = {"identity": fl.identity()}
+        if not args.json:
+            print(
+                result["identity"] or "Not set: captain-share library identity --name 'Your Name'"
+            )
+        return result
+    if args.library_action == "create":
+        planned = fl.create_plan(args.path, args.name, args.layout, args.maintainer)
+        if not args.json:
+            print(f"Preview: make {planned['path']} the folder library {args.name}")
+            print(f"  write    {planned['writes'][0]}")
+            print(f"  maintainers: {', '.join(planned['library']['maintainers']) or 'none'}")
+            for problem in planned["errors"]:
+                print(f"  Blocked: {problem}")
+        if not args.apply or not planned["can_apply"]:
+            if not args.json and planned["can_apply"]:
+                print(
+                    "To apply: add --apply. Then connect it: captain-share source add "
+                    f"{args.name} {planned['path']}"
+                )
+            return planned
+        result = {**fl.create_apply(planned), "can_apply": True}
+        if not args.json:
+            print(f"Created. Connect it: captain-share source add {args.name} {planned['path']}")
+        return result
+    lib = r.library(target, args.source)
+    if fl.load(lib["path"]) is None:
+        raise c.ShareError(f"{args.source} is not a folder library")
+    result = fl.history(lib["path"], args.kind, args.name)
+    if not args.json:
+        print(f"{args.kind}/{args.name}: version {result['version']}, owner {result['owner']}")
+        for row in result["history"]:
+            print(f"  v{row['version']}  {row['at']}  {row['by']}  {row['note']}")
+        if result["kept_versions"]:
+            print("Kept earlier versions: " + ", ".join(result["kept_versions"]))
     return result
 
 
@@ -1069,6 +1136,12 @@ def main(argv=None):
                 or result.get("errors")
             )
             return 1 if blocked or result.get("plan", {}).get("can_apply") is False else 0
+        elif command == "library":
+            result = library_command(args, target)
+            if not args.json:
+                return 0 if result.get("can_apply", True) else 1
+            output(result, True)
+            return 0 if result.get("can_apply", True) else 1
         elif command == "outdated":
             result = r.outdated(target, args.fetch)
             if not args.json:

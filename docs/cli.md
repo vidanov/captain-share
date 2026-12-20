@@ -389,3 +389,23 @@ captain-share --target /path/to/project assist "Help select the right shared ski
 The first form shows the handoff; it does not call a model. The tool does not add
 blanket trust flags. Kiro can help interpret intent and content, while the CLI
 performs the mechanical work.
+
+## Folder libraries (no Git)
+
+A shared folder can be a team library for people who do not use Git
+([ADR 019](adr/019-folder-libraries.md)). Getting assets works as with any library;
+sharing records each version in the folder instead of a commit.
+
+```bash
+captain-share library identity --name "Your Name" --email you@example.com
+captain-share library create "/path/to/<team-workspace>/agents/library" --name team --apply
+captain-share source add team "/path/to/<team-workspace>/agents/library"
+captain-share share skills brief --source team --note "First version" --apply
+captain-share library history team skills brief
+```
+
+The asset's owner (the first to share it) and the library's maintainers share new
+versions; earlier versions stay in `.captain-library/versions/`. A share is refused
+when the folder copy no longer matches its record (someone changed it, or the folder
+is still syncing), when a sync client left conflict copies, or when someone else is
+sharing the same asset. Proposals for other people's assets come in a later step.

@@ -21,6 +21,7 @@ from urllib.parse import quote, urlencode, urlparse
 
 from . import config as c
 from . import engine as e
+from . import folders as f
 
 
 def run(path, *args):
@@ -644,6 +645,26 @@ def run_check(repo, check):
     return sorted(rel for rel, digest in after.items() if before.get(rel) != digest)
 
 
+def run_folder_check(root, check):
+    """The library check (ADR 009) for a folder library: same command, no Git."""
+    shown = " ".join(check)
+    try:
+        proc = subprocess.run(
+            check, cwd=root, capture_output=True, text=True, errors="replace", timeout=300
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise c.ShareError(f"The library check could not run ({shown}): {exc}") from exc
+    if proc.returncode:
+        output = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-30:])
+        raise c.ShareError(
+            f"The library check failed ({shown}); nothing was recorded.",
+            "The library keeps its previous version (a new asset is moved to "
+            ".captain-library/failed). Fix what the check reports, then share again.",
+            f"cd {root} && {shown}",
+            output,
+        )
+
+
 def commit(repo, paths, note, sign=False, check=None):
     """Commit exactly `paths` with `note`; other staged changes stay staged. Git applies
     the user's own commit.gpgsign; `sign` (the library opt-in) adds -S. With `check`,
@@ -765,8 +786,20 @@ def share_plan(target, source, kind, name, path, adopt=False, mode="direct"):
     result = e.plan(target, "outbound", selections={c.selection_key(row): row})
     problems, commit_paths, head, pending = [], [], None, ""
     branch = base = None
-    if lib["repo"] is None:
-        problems.append(f"Library {source} is not a Git repository, so it cannot record a share")
+    folder = f.load(lib["path"]) if lib["repo"] is None else None
+    if folder is not None:
+        dest = e.source_path(lib["cfg"], source, kind, name)
+        if mode != "direct":
+            problems.append("Proposals to folder libraries are not supported yet; share directly")
+        problems += f.share_problems(lib["path"], folder, kind, name, dest)
+        if not result["changes"]:
+            problems.append(f"The library already has this version of {name}")
+    elif lib["repo"] is None:
+        problems.append(
+            f"Library {source} is not a Git repository or a folder library, so it cannot "
+            "record a share. To share into a plain folder, make it a folder library: "
+            f"captain-share library create {lib['path']} --name {source}"
+        )
     else:
         dest = e.source_path(lib["cfg"], source, kind, name)
         commit_paths = [dest.relative_to(lib["repo"]).as_posix()]
@@ -796,6 +829,7 @@ def share_plan(target, source, kind, name, path, adopt=False, mode="direct"):
         "path": path,
         "mode": mode,
         "repository": str(lib["repo"]) if lib["repo"] else None,
+        "folder_library": folder is not None,
         "head": head,
         "branch": branch,
     }
@@ -844,7 +878,29 @@ def share_apply(saved, note, push=False, adopt=False):
         if not current["can_apply"]:
             raise c.ShareError("; ".join(current["errors"]))
         lib = library(args["target"], args["source"])
-        if mode == "review":
+        if current["share"].get("folder_library"):
+            dest = e.source_path(lib["cfg"], args["source"], args["kind"], args["name"])
+
+            def copy():
+                e.apply({**current, "fingerprint": current["plan_fingerprint"]})
+                if lib["check"]:
+                    run_folder_check(lib["path"], lib["check"])
+
+            done = f.share(lib["path"], args["kind"], args["name"], dest, note, copy)
+            result = {
+                "commit": None,
+                "pushed": False,
+                **push_failure(),
+                "branch": None,
+                "review_url": None,
+                "waiting_for_review": False,
+                "library": args["source"],
+                "landed_on": "folder",
+                "checked": " ".join(lib["check"]) if lib["check"] else None,
+                "version": done["version"],
+                "owner": done["owner"],
+            }
+        elif mode == "review":
             local = c.safe_path(c.root(args["target"]), args["path"])
             result = review_send(
                 args["target"],
