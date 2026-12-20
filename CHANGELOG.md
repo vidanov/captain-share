@@ -5,6 +5,12 @@ and About in the window show the entries newer than your version.
 
 ## Unreleased
 
+- Folder libraries (first step): a shared folder (OneDrive, SharePoint, a network
+  drive) can be a team library without Git. `captain-share library create PATH
+  --name NAME` marks it; `share` then records each version with who, when and the
+  note, keeps earlier versions, and refuses when the folder copy changed, a sync
+  client left conflict copies, or someone else owns the asset.
+  `library history` lists the versions; `library identity` sets the name recorded.
 - `captain-share get NAME --alias NEW` installs an asset under another name. Files
   generated for another agent take the alias too: an aliased Kiro agent now reaches
   Claude Code as a subagent with the alias as its name, instead of the library name.
