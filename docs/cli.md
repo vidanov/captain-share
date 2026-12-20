@@ -408,4 +408,17 @@ The asset's owner (the first to share it) and the library's maintainers share ne
 versions; earlier versions stay in `.captain-library/versions/`. A share is refused
 when the folder copy no longer matches its record (someone changed it, or the folder
 is still syncing), when a sync client left conflict copies, or when someone else is
-sharing the same asset. Proposals for other people's assets come in a later step.
+sharing the same asset.
+
+Anyone else sends a proposal instead; the owner or a maintainer decides:
+
+```bash
+captain-share share skills brief --source team --note "Use bullets" --review --apply
+captain-share library proposals team --diff
+captain-share library approve team skills brief PROPOSAL-ID   # or: library decline …
+```
+
+An approved proposal becomes the next version (its history names who proposed it);
+a declined one is kept under `.captain-library/versions/KIND/NAME/declined/`. If the
+library moved on since the proposal was made, approve refuses until you compare and
+add `--anyway`; a proposal whose files changed after it was sent is refused.

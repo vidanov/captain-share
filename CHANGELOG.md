@@ -11,6 +11,9 @@ and About in the window show the entries newer than your version.
   note, keeps earlier versions, and refuses when the folder copy changed, a sync
   client left conflict copies, or someone else owns the asset.
   `library history` lists the versions; `library identity` sets the name recorded.
+- Folder libraries: people who do not own an asset propose a new version with
+  `share --review`; its owner or a maintainer sees them with `library proposals
+  --diff` and approves or declines (declined proposals are kept).
 - `captain-share get NAME --alias NEW` installs an asset under another name. Files
   generated for another agent take the alias too: an aliased Kiro agent now reaches
   Claude Code as a subagent with the alias as its name, instead of the library name.

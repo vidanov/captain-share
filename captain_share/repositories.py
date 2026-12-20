@@ -645,6 +645,32 @@ def run_check(repo, check):
     return sorted(rel for rel, digest in after.items() if before.get(rel) != digest)
 
 
+def folder_library(target, source):
+    """(library, folder library description) for a connected folder library."""
+    lib = library(target, source)
+    info = f.load(lib["path"]) if lib["repo"] is None else None
+    if info is None:
+        raise c.ShareError(f"{source} is not a folder library")
+    return lib, info
+
+
+def folder_proposals(target, source, diff=False):
+    lib, _ = folder_library(target, source)
+
+    def dest_of(kind, name):
+        return e.source_path(lib["cfg"], source, kind, name)
+
+    return f.proposals(lib["path"], dest_of if diff else None)
+
+
+def folder_decide(target, source, kind, name, pid, approve, anyway=False):
+    """Approve or decline one proposal in a folder library (ADR 019)."""
+    lib, info = folder_library(target, source)
+    dest = e.source_path(lib["cfg"], source, kind, name)
+    with c.locks([lib["path"]]):
+        return f.decide(lib["path"], info, kind, name, dest, pid, approve, anyway)
+
+
 def run_folder_check(root, check):
     """The library check (ADR 009) for a folder library: same command, no Git."""
     shown = " ".join(check)
@@ -789,9 +815,15 @@ def share_plan(target, source, kind, name, path, adopt=False, mode="direct"):
     folder = f.load(lib["path"]) if lib["repo"] is None else None
     if folder is not None:
         dest = e.source_path(lib["cfg"], source, kind, name)
-        if mode != "direct":
-            problems.append("Proposals to folder libraries are not supported yet; share directly")
-        problems += f.share_problems(lib["path"], folder, kind, name, dest)
+        if mode == "direct":
+            found = f.share_problems(lib["path"], folder, kind, name, dest)
+            if any("belongs to" in x for x in found):
+                found.append("To suggest your version to its owner instead, add --review")
+            problems += found
+        elif f.identity() is None:
+            problems.append(
+                "Set who you are first: captain-share library identity --name 'Your Name'"
+            )
         if not result["changes"]:
             problems.append(f"The library already has this version of {name}")
     elif lib["repo"] is None:
@@ -878,7 +910,22 @@ def share_apply(saved, note, push=False, adopt=False):
         if not current["can_apply"]:
             raise c.ShareError("; ".join(current["errors"]))
         lib = library(args["target"], args["source"])
-        if current["share"].get("folder_library"):
+        if current["share"].get("folder_library") and mode == "review":
+            local = c.safe_path(c.root(args["target"]), args["path"])
+            sent = f.propose(lib["path"], args["kind"], args["name"], local, note)
+            result = {
+                "commit": None,
+                "pushed": False,
+                **push_failure(),
+                "branch": None,
+                "review_url": None,
+                "waiting_for_review": True,
+                "library": args["source"],
+                "landed_on": "proposal",
+                "checked": None,
+                "proposal": sent["id"],
+            }
+        elif current["share"].get("folder_library"):
             dest = e.source_path(lib["cfg"], args["source"], args["kind"], args["name"])
 
             def copy():

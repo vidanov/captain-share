@@ -140,6 +140,76 @@ class FolderLibraryTests(unittest.TestCase):
         self.assertFalse(planned["can_apply"])
         self.assertIn("captain-share library create", " ".join(planned["errors"]))
 
+    def proposal_from_bo(self, text="Use bullets."):
+        self.skill()
+        self.share("first")
+        self.me("Bo Colleague")
+        self.skill("Write short.\n" + text)
+        planned = r.share_plan(
+            self.repo, "team", "skills", "brief", ".claude/skills/brief", mode="review"
+        )
+        self.assertTrue(planned["can_apply"], planned["errors"])
+        sent = r.share_apply(planned, "bullets")
+        self.assertEqual((sent["landed_on"], sent["waiting_for_review"]), ("proposal", True))
+        return sent["proposal"]
+
+    def test_direct_share_by_non_owner_points_to_review(self):
+        self.skill()
+        self.share("first")
+        self.me("Bo Colleague")
+        self.skill("Mine.")
+        planned = self.share("try")
+        self.assertIn("add --review", " ".join(planned["errors"]))
+
+    def test_proposal_approved_by_owner_becomes_next_version(self):
+        pid = self.proposal_from_bo()
+        rows = r.folder_proposals(self.repo, "team", diff=True)
+        self.assertEqual([x["id"] for x in rows], [pid])
+        self.assertIn("+Use bullets.", rows[0]["diff"]["files"][0]["diff"])
+        self.assertFalse(rows[0]["stale"])
+        # Bo cannot approve his own proposal; Ana (owner and maintainer) can.
+        with self.assertRaises(c.ShareError):
+            r.folder_decide(self.repo, "team", "skills", "brief", pid, True)
+        self.me("Ana Manager", "ana@example.com")
+        done = r.folder_decide(self.repo, "team", "skills", "brief", pid, True)
+        self.assertEqual((done["version"], done["proposed_by"]), (2, "Bo Colleague"))
+        self.assertTrue((self.team / "skills/brief/SKILL.md").read_text().endswith("Use bullets."))
+        rec = fl.history(self.team, "skills", "brief")
+        self.assertEqual(rec["history"][0]["from"], "proposal")
+        self.assertIn("proposed by Bo Colleague", rec["history"][0]["note"])
+        self.assertEqual(rec["owner"], "Ana Manager <ana@example.com>")
+        self.assertEqual(r.folder_proposals(self.repo, "team"), [])
+        self.assertTrue(
+            (self.team / f".captain-library/versions/skills/brief/approved/{pid}").is_dir()
+        )
+        self.assertEqual(rec["kept_versions"], ["v1"])
+
+    def test_declined_proposal_is_kept_and_library_unchanged(self):
+        pid = self.proposal_from_bo()
+        self.me("Ana Manager", "ana@example.com")
+        r.folder_decide(self.repo, "team", "skills", "brief", pid, False)
+        self.assertTrue((self.team / "skills/brief/SKILL.md").read_text().endswith("Write short."))
+        self.assertTrue(
+            (self.team / f".captain-library/versions/skills/brief/declined/{pid}").is_dir()
+        )
+        self.assertEqual(fl.history(self.team, "skills", "brief")["version"], 1)
+
+    def test_stale_or_changed_proposal_needs_care(self):
+        pid = self.proposal_from_bo()
+        self.me("Ana Manager", "ana@example.com")
+        self.skill("Ana moved on.")
+        self.share("ana v2")
+        row = r.folder_proposals(self.repo, "team")[0]
+        self.assertTrue(row["stale"])
+        with self.assertRaises(c.ShareError) as ctx:
+            r.folder_decide(self.repo, "team", "skills", "brief", pid, True)
+        self.assertIn("--anyway", str(ctx.exception))
+        content = self.team / f".captain-library/proposed/skills/brief/{pid}/brief/SKILL.md"
+        content.write_text("tampered")
+        with self.assertRaises(c.ShareError):
+            r.folder_decide(self.repo, "team", "skills", "brief", pid, True, anyway=True)
+        self.assertEqual(fl.history(self.team, "skills", "brief")["version"], 2)
+
     def test_cli_create_identity_share_and_history(self):
         def run(*argv):
             out, err = io.StringIO(), io.StringIO()

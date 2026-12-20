@@ -288,6 +288,174 @@ def history(root: Path, kind: str, name: str) -> dict:
     if rec is None:
         raise c.ShareError(f"{kind}/{name} has no record in this folder library")
     kept = c.safe_path(root, f"{MARK}/versions/{kind}/{name}")
-    versions = sorted(p.name for p in kept.iterdir()) if kept.is_dir() else []
+    versions = (
+        sorted(
+            (p.name for p in kept.iterdir() if re.fullmatch(r"v\d+", p.name)),
+            key=lambda x: int(x[1:]),
+        )
+        if kept.is_dir()
+        else []
+    )
     out: dict[str, Any] = {"kind": kind, "name": name, **rec, "kept_versions": versions}
     return out
+
+
+# ---------------------------------------------------------------- proposals
+
+
+def proposals_dir(root: Path, kind: str, name: str) -> Path:
+    return c.safe_path(root, f"{MARK}/proposed/{kind}/{name}")
+
+
+def may_decide(info: dict, rec: Optional[dict]) -> bool:
+    """The asset's owner or a library maintainer approves and declines."""
+    me = identity()
+    if me is None:
+        return False
+    return me in info.get("maintainers", []) or (rec is not None and rec.get("owner") == me)
+
+
+def propose(root: Path, kind: str, name: str, src: Path, note: str) -> dict:
+    """Copy a local asset into the library as a proposal for its owner to decide."""
+    me = identity()
+    if me is None:
+        raise c.ShareError(
+            "Set who you are first: captain-share library identity --name 'Your Name'"
+        )
+    rec = record(root, kind, name)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    who = re.sub(r"[^a-z0-9]+", "-", me.split("<")[0].strip().lower()).strip("-") or "someone"
+    pid = f"{stamp}-{who}"
+    folder = c.safe_path(proposals_dir(root, kind, name), pid)
+    if folder.exists():
+        raise c.ShareError("A proposal with this id exists; try again in a second")
+    folder.mkdir(parents=True)
+    dest = folder / src.name
+    if src.is_dir():
+        shutil.copytree(src, dest, symlinks=True)
+    else:
+        shutil.copy2(src, dest)
+    meta = {
+        "version": 1,
+        "id": pid,
+        "kind": kind,
+        "name": name,
+        "by": me,
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "note": note,
+        "base_version": rec["version"] if rec else 0,
+        "hash": content_hash(dest),
+    }
+    c.atomic_json(folder / "proposal.json", meta)
+    return meta
+
+
+def proposal(root: Path, kind: str, name: str, pid: str) -> tuple[dict, Path]:
+    c.name(pid)
+    folder = c.safe_path(proposals_dir(root, kind, name), pid)
+    meta = c.read_json(folder / "proposal.json")
+    if not isinstance(meta, dict) or meta.get("id") != pid:
+        raise c.ShareError(f"No open proposal {pid} for {kind}/{name}")
+    content = folder / name
+    if not content.exists():
+        raise c.ShareError(f"Proposal {pid} has no files for {name}")
+    return meta, content
+
+
+def proposals(root: Path, dest_of=None) -> list:
+    """Open proposals in the library, oldest first. With `dest_of(kind, name)`, the
+    library asset's path, each row carries a diff from the current version."""
+    base = c.safe_path(root, f"{MARK}/proposed")
+    rows: list[dict] = []
+    if not base.is_dir():
+        return rows
+    for meta_file in sorted(base.glob("*/*/*/proposal.json")):
+        meta = c.read_json(meta_file)
+        if not isinstance(meta, dict):
+            continue
+        kind, name = str(meta.get("kind")), str(meta.get("name"))
+        c.asset_name(kind, name)
+        rec = record(root, kind, name)
+        row = {**meta, "current_version": rec["version"] if rec else 0}
+        row["stale"] = row["current_version"] != meta.get("base_version")
+        if dest_of is not None:
+            _, content = proposal(root, kind, name, meta["id"])
+            current = dest_of(kind, name)
+            old = e.asset_files(current, name) if current.exists() else {}
+            row["diff"] = e.compare(old, e.asset_files(content, name), "library", "proposed")
+        rows.append(row)
+    return sorted(rows, key=lambda x: x.get("at", ""))
+
+
+def decide(
+    root: Path,
+    info: dict,
+    kind: str,
+    name: str,
+    dest: Path,
+    pid: str,
+    approve: bool,
+    anyway: bool = False,
+) -> dict:
+    """Approve (becomes the new version) or decline (archived) one proposal."""
+    meta, content = proposal(root, kind, name, pid)
+    rec = record(root, kind, name)
+    if not may_decide(info, rec):
+        owner = rec.get("owner") if rec else "a maintainer"
+        raise c.ShareError(f"Only {owner} or a library maintainer decides on {name}")
+    folder = content.parent
+    if not approve:
+        out = c.safe_path(root, f"{MARK}/versions/{kind}/{name}/declined/{pid}")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(folder), str(out))
+        return {"declined": pid, "kept": str(out)}
+    current = rec["version"] if rec else 0
+    if current != meta.get("base_version") and not anyway:
+        raise c.ShareError(
+            f"The proposal was made on version {meta.get('base_version')}; the library is at "
+            f"version {current}. Compare first (library proposals --diff), then approve with "
+            "--anyway, or ask for a new proposal."
+        )
+    if content_hash(content) != meta.get("hash"):
+        raise c.ShareError(f"Proposal {pid} changed after it was sent; ask for a new one")
+    if rec is not None and dest.exists() and content_hash(dest) != rec.get("hash"):
+        raise c.ShareError(
+            f"The library copy of {name} differs from its record; wait for the sync, then retry"
+        )
+    if rec is None and dest.exists():
+        raise c.ShareError(f"{name} is in the folder without a record; move it aside first")
+
+    def copy():
+        if dest.is_dir() and not dest.is_symlink():
+            shutil.rmtree(dest)
+        elif dest.exists():
+            dest.unlink()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if content.is_dir():
+            shutil.copytree(content, dest, symlinks=True)
+        else:
+            shutil.copy2(content, dest)
+
+    note = f"{meta.get('note', '')} (proposed by {meta.get('by')})".strip()
+    lock = lock_path(root, kind, name)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(lock, "x", encoding="utf-8") as handle:
+            handle.write(f"{identity()} {datetime.now(timezone.utc).isoformat()}\n")
+    except FileExistsError as exc:
+        raise c.ShareError(f"Someone is sharing {name} right now; try again shortly") from exc
+    try:
+        kept = keep_version(root, kind, name, dest)
+        try:
+            copy()
+            data = write_record(root, kind, name, dest, note, how="proposal")
+        except Exception:
+            if kept is not None:
+                restore_version(kept, dest)
+            raise
+    finally:
+        lock.unlink(missing_ok=True)
+    out = c.safe_path(root, f"{MARK}/versions/{kind}/{name}/approved/{pid}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(folder), str(out))
+    return {"approved": pid, "version": data["version"], "proposed_by": meta.get("by")}
