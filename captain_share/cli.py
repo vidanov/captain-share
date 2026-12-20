@@ -250,6 +250,24 @@ def parser():
     who = ls_.add_parser("identity", help="Show or set the name recorded with your shares")
     who.add_argument("--name")
     who.add_argument("--email", default="")
+    pro = ls_.add_parser("proposals", help="Open proposals in a folder library")
+    pro.add_argument("source")
+    pro.add_argument("--diff", action="store_true", help="Show what each proposal changes")
+    for verb, text in (
+        ("approve", "Make a proposal the new version"),
+        ("decline", "Decline a proposal (kept)"),
+    ):
+        dec = ls_.add_parser(verb, help=text)
+        dec.add_argument("source")
+        dec.add_argument("kind", choices=c.KINDS)
+        dec.add_argument("name")
+        dec.add_argument("proposal")
+        if verb == "approve":
+            dec.add_argument(
+                "--anyway",
+                action="store_true",
+                help="Approve although the library changed since the proposal was made",
+            )
     hist = ls_.add_parser("history", help="Versions of one asset in a folder library")
     hist.add_argument("source")
     hist.add_argument("kind", choices=c.KINDS)
@@ -670,9 +688,17 @@ def share(args, target):
     if not args.json:
         if result.get("landed_on") == "folder":
             print(f"Shared {args.name} as version {result['version']} in {args.source}.")
+        elif result.get("landed_on") == "proposal":
+            print(
+                f"Proposed {args.name} to {args.source} ({result['proposal']}). Its owner "
+                f"approves it: captain-share library approve {args.source} {args.kind} "
+                f"{args.name} {result['proposal']}"
+            )
         else:
             print(f"Committed {result['commit'][:12]} in {args.source}.")
-        if args.push or result.get("waiting_for_review"):
+        if result.get("landed_on") not in ("folder", "proposal") and (
+            args.push or result.get("waiting_for_review")
+        ):
             pushed_lines(result)
         if args.adopt:
             print(
@@ -680,7 +706,8 @@ def share(args, target):
                 if result["adopted"]
                 else f"Kept your copy: {result['adopt_error']}"
             )
-        print(f"Teammates can run: {result['get_command']}")
+        if result.get("landed_on") != "proposal":
+            print(f"Teammates can run: {result['get_command']}")
     return result
 
 
@@ -715,9 +742,42 @@ def library_command(args, target):
         if not args.json:
             print(f"Created. Connect it: captain-share source add {args.name} {planned['path']}")
         return result
-    lib = r.library(target, args.source)
-    if fl.load(lib["path"]) is None:
-        raise c.ShareError(f"{args.source} is not a folder library")
+    if args.library_action == "proposals":
+        rows = r.folder_proposals(target, args.source, args.diff)
+        if not args.json:
+            for row in rows:
+                stale = (
+                    f" (made on v{row['base_version']}, library at v{row['current_version']})"
+                    if row["stale"]
+                    else ""
+                )
+                print(
+                    f"{row['kind']}/{row['name']}  {row['id']}  {row['by']}  {row['note']}{stale}"
+                )
+                for item in row.get("diff", {}).get("files", []):
+                    print(item.get("diff") or f"  {item['status']} {item['path']}")
+            if not rows:
+                print("No open proposals.")
+        return {"proposals": rows}
+    if args.library_action in ("approve", "decline"):
+        result = r.folder_decide(
+            target,
+            args.source,
+            args.kind,
+            args.name,
+            args.proposal,
+            args.library_action == "approve",
+            getattr(args, "anyway", False),
+        )
+        if not args.json:
+            if "approved" in result:
+                print(
+                    f"Approved: {args.name} is now version {result['version']} (proposed by {result['proposed_by']})."
+                )
+            else:
+                print(f"Declined {args.proposal}; kept in {result['kept']}.")
+        return result
+    lib, _ = r.folder_library(target, args.source)
     result = fl.history(lib["path"], args.kind, args.name)
     if not args.json:
         print(f"{args.kind}/{args.name}: version {result['version']}, owner {result['owner']}")
